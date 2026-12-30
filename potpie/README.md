@@ -1,5 +1,9 @@
 # AI Reflection Agent
 
+[Open the interactive demo](https://manish8204-projects.radiantbrink128.chatgpt.site/#reflect)
+
+Try the local planning workflow without an API key. For model-generated feedback follow the Python setup below.
+
 Run locally with Python 3.12. Use a fresh virtual environment. In `backend` run
 
 ```sh
