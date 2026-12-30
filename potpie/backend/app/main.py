@@ -6,14 +6,14 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, field_validator
 from pydantic_ai import Agent
-from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.models.openrouter import OpenRouterModel
 from pydantic_ai.providers.openrouter import OpenRouterProvider
 
 
 class FailureRequest(BaseModel):
-    description: str = Field(..., min_length=20, description="Detailed failure description")
+    description: str = Field(..., min_length=20, max_length=5000, description="Detailed failure description")
     effort_level: Optional[int] = Field(None, ge=0, le=10, description="Self-reported effort level")
     preparation_hours: Optional[int] = Field(None, ge=0, description="Hours of preparation")
     confidence_before: Optional[int] = Field(None, ge=0, le=10, description="Confidence before the attempt")
@@ -29,6 +29,13 @@ class FailureAnalysis(BaseModel):
     seven_day_recovery_plan: Dict[str, str]
     long_term_warning: str
 
+    @field_validator("seven_day_recovery_plan")
+    @classmethod
+    def seven_days(cls, plan):
+        if len(plan) != 7:
+            raise ValueError("Return seven daily steps")
+        return plan
+
 
 import pathlib
 
@@ -37,12 +44,12 @@ env_path = backend_dir / ".env"
 load_dotenv(dotenv_path=env_path)
 
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
-MODEL_NAME = os.getenv("OPENROUTER_MODEL", "mistralai/mixtral-8x7b-instruct")
+MODEL_NAME = os.getenv("OPENROUTER_MODEL", "openai/gpt-4o-mini")
 
 def build_agent() -> Agent[FailureAnalysis]:
     api_key = OPENROUTER_API_KEY if OPENROUTER_API_KEY and OPENROUTER_API_KEY != "your_key_here" else None
     provider = OpenRouterProvider(api_key=api_key)
-    model = OpenAIChatModel(model_name=MODEL_NAME, provider=provider)
+    model = OpenRouterModel(model_name=MODEL_NAME, provider=provider)
     system_prompt = (
         "You are 'Explain My Failure' — a brutally honest analyst. "
         "Return concise, specific critiques. Avoid generic coaching. "
@@ -51,13 +58,16 @@ def build_agent() -> Agent[FailureAnalysis]:
     return Agent(model=model, output_type=FailureAnalysis, system_prompt=system_prompt, retries=2)
 
 
-agent = build_agent()
+def demo_mode():
+    return not OPENROUTER_API_KEY or OPENROUTER_API_KEY == "your_key_here"
+
+agent = None if demo_mode() else build_agent()
 app = FastAPI(title="Explain My Failure API", version="0.1.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=os.getenv("CLIENT_ORIGINS","http://localhost:4173,http://127.0.0.1:4173").split(","),
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -65,7 +75,7 @@ app.add_middleware(
 
 @app.get("/health") 
 async def health():
-    return {"status": "ok"}
+    return {"status":"ok","mode":"demo" if demo_mode() else "live"}
 
 
 def generate_demo_response(description: str, effort: int, prep_hours: int, confidence: int) -> FailureAnalysis:
@@ -92,7 +102,7 @@ def generate_demo_response(description: str, effort: int, prep_hours: int, confi
         truth = "Effort without direction is just busywork. You need to identify your weakest points and attack them directly."
     
     return FailureAnalysis(
-        primary_root_cause=root_cause,
+        primary_root_cause="[Offline example] " + root_cause,
         secondary_causes=[
             "Insufficient practice under realistic conditions",
             "Avoiding difficult or uncomfortable practice scenarios",
@@ -128,15 +138,15 @@ def generate_demo_response(description: str, effort: int, prep_hours: int, confi
 @app.post("/analyze", response_model=FailureAnalysis)
 async def analyze_failure(payload: FailureRequest):
     # Demo mode if API key is missing
-    use_demo = not OPENROUTER_API_KEY or OPENROUTER_API_KEY == "your_key_here"
+    use_demo = demo_mode()
     
     if use_demo:
         logger.info("Using demo mode - API key not set")
         return generate_demo_response(
             payload.description,
-            payload.effort_level or 5,
+            payload.effort_level if payload.effort_level is not None else 5,
             payload.preparation_hours or 0,
-            payload.confidence_before or 5
+            payload.confidence_before if payload.confidence_before is not None else 5
         )
 
     prompt = f"""
@@ -151,27 +161,8 @@ Provide a concise, structured diagnosis.
 """
 
     try:
-        # pydantic-ai v1.x returns an AgentRunResult with validated `.data`
         result = await agent.run(prompt)
-        logger.info("Analysis completed")
-        return result.data
-    except ValidationError as ve:
-        logger.error(f"Validation error: {ve}")
-        raise HTTPException(status_code=500, detail=f"Agent validation failed: {str(ve)}")
-    except httpx.HTTPError as he:
-        logger.error(f"HTTP error calling model: {he}")
-        raise HTTPException(status_code=502, detail=f"Model provider unavailable: {str(he)}")
-    except Exception as exc:  # pragma: no cover
-        logger.exception(f"Unexpected error: {exc}")
-        error_msg = str(exc)
-        # Fallback to demo mode on API errors
-        if "api_key" in error_msg.lower() or "authentication" in error_msg.lower() or "401" in error_msg:
-            logger.warning("API error detected, falling back to demo mode")
-            return generate_demo_response(
-                payload.description,
-                payload.effort_level or 5,
-                payload.preparation_hours or 0,
-                payload.confidence_before or 5
-            )
-        raise HTTPException(status_code=500, detail=f"Server error: {error_msg}")
-
+        return result.output
+    except Exception as exc:
+        logger.error("Provider request failed with {}", type(exc).__name__)
+        raise HTTPException(502, "Unable to generate a validated response. Check model configuration.") from exc
