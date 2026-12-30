@@ -18,3 +18,6 @@ assert main.build_agent()
 main.agent=Stub()
 assert c.post('/analyze',json=payload).json()==r.json()
 print('Reflection agent passed demo, input validation and simulated structured result')
+
+assert c.post('/analyze',json={'description':' '*25}).status_code==422
+assert "mock" in main.generate_demo_response("The coding test in my interview went poorly",5,2,5).primary_root_cause
