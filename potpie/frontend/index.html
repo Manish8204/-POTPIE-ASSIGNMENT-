@@ -250,7 +250,7 @@
       const results = document.getElementById("results");
 
       // Allow overriding the backend URL via a global before loading this script
-      const API_BASE = window.API_BASE || "http://localhost:8000";
+      const API_BASE = window.API_BASE || "http://127.0.0.1:8000";
 
       // Check backend connection on page load
       async function checkBackendConnection() {
@@ -322,7 +322,16 @@
         }
       });
 
-      function renderResults(data) {
+      function renderResults(raw) {
+        const esc = (v) => {
+          const el = document.createElement("span");
+          el.textContent = String(v);
+          return el.innerHTML;
+        };
+        const data = Object.fromEntries(Object.entries(raw).map(([k,v]) => [
+          k, Array.isArray(v) ? v.map(esc) : typeof v === "object" ?
+              Object.fromEntries(Object.entries(v).map(([d,t])=>[esc(d),esc(t)])) : esc(v)
+        ]));
         results.innerHTML = `
           <div class="card fade-in">
             <h3>Root Cause</h3>
