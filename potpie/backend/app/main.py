@@ -14,6 +14,11 @@ from pydantic_ai.providers.openrouter import OpenRouterProvider
 
 class FailureRequest(BaseModel):
     description: str = Field(..., min_length=20, max_length=5000, description="Detailed failure description")
+    @field_validator("description", mode="before")
+    @classmethod
+    def remove_space(cls, value):
+        return value.strip() if isinstance(value,str) else value
+
     effort_level: Optional[int] = Field(None, ge=0, le=10, description="Self-reported effort level")
     preparation_hours: Optional[int] = Field(None, ge=0, description="Hours of preparation")
     confidence_before: Optional[int] = Field(None, ge=0, le=10, description="Confidence before the attempt")
@@ -80,9 +85,11 @@ async def health():
 
 def generate_demo_response(description: str, effort: int, prep_hours: int, confidence: int) -> FailureAnalysis:
     desc_lower = description.lower()
-    is_exam = any(word in desc_lower for word in ["exam", "test", "quiz", "exam"])
+    is_exam = any(word in desc_lower for word in ["exam", "test", "quiz"])
     is_interview = any(word in desc_lower for word in ["interview", "interviewed", "interviewing"])
     is_project = any(word in desc_lower for word in ["project", "assignment", "deadline"])
+    if is_interview or is_project:
+        is_exam = False
     
     if is_exam:
         root_cause = "Passive learning without active recall. You consumed content but didn't test your understanding under pressure."
